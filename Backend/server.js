@@ -29,8 +29,6 @@ if (missing.length) {
   process.exit(1);
 }
 
-connectDB();
-
 const app = express();
 const server = http.createServer(app);
 
@@ -118,6 +116,18 @@ app.use('/api/reports', reportRoutes);
 app.use(notFound);
 app.use(errorHandler);
 
-server.listen(env.port, () => {
-  console.log(`QTrack API running on port ${env.port}`);
-});
+// Start the server only after MongoDB connects successfully.
+const startServer = async () => {
+  try {
+    await connectDB();
+
+    server.listen(env.port, () => {
+      console.log(`QTrack API running on port ${env.port}`);
+    });
+  } catch (error) {
+    console.error('Server startup failed:', error.message);
+    process.exit(1);
+  }
+};
+
+startServer();
