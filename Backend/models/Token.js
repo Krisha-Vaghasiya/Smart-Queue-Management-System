@@ -98,8 +98,21 @@ const tokenSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-tokenSchema.index({ doctorId: 1, appointmentDate: 1, status: 1 });
-tokenSchema.index({ patientId: 1, status: 1 });
+tokenSchema.index(
+  { doctorId: 1, appointmentDate: 1, status: 1 }
+);
+
+tokenSchema.index(
+  { patientId: 1 },
+  {
+    unique: true,
+    name: 'one_active_normal_token_per_patient',
+    partialFilterExpression: {
+      status: { $in: ['waiting', 'in_progress'] },
+      priority: 'normal',
+    },
+  }
+);
 
 module.exports =
   mongoose.models.Token || mongoose.model('Token', tokenSchema);

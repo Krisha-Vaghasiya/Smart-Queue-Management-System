@@ -8,7 +8,9 @@ const Token = require("../models/Token");
 const queueService = require("./queueService");
 const notificationService = require("./notificationService");
 
-// Hospital-local calendar date (YYYY-MM-DD). Avoids the UTC-date off-by-one after midnight IST.
+const { generateTokenId } = require("../utils/generateToken");
+
+// Hospital-local calendar date (YYYY-MM-DD).
 const hospitalToday = () =>
   new Date().toLocaleDateString("en-CA", {
     timeZone: process.env.HOSPITAL_TIMEZONE || "Asia/Kolkata",
@@ -19,8 +21,6 @@ const shape = (doc) => {
   obj.departmentName = doc.departmentId?.name || obj.departmentName || "";
   return obj;
 };
-
-const { generateTokenId } = require("../utils/generateToken");
 
 const RANK = {
   critical: 0,
@@ -34,11 +34,88 @@ const httpError = (status, message) => {
   return error;
 };
 
+// Internal counter record stored in the existing EmergencyCase collection.
+const COUNTER_ID = "000000000000000000000001";
+
+// Generate unique sequential emergency case numbers.
 const caseNumber = async () => {
-  const count = await EmergencyCase.countDocuments();
-  return `EMG-${String(count + 1).padStart(3, "0")}`;
+  let counter = await EmergencyCase.findOne({
+    _id: COUNTER_ID,
+    isCounter: true,
+  });
+
+  // Initialize the counter if it does not exist.
+  if (!counter) {
+    const result = await EmergencyCase.aggregate([
+      {
+        $match: {
+          isCounter: { $ne: true },
+        },
+      },
+      {
+        $project: {
+          number: {
+            $convert: {
+              input: {
+                $arrayElemAt: [
+                  { $split: ["$caseNumber", "-"] },
+                  1,
+                ],
+              },
+              to: "int",
+              onError: 0,
+              onNull: 0,
+            },
+          },
+        },
+      },
+      {
+        $group: {
+          _id: null,
+          maxNumber: { $max: "$number" },
+        },
+      },
+    ]);
+
+    const lastNumber = result[0]?.maxNumber || 0;
+
+    try {
+      await EmergencyCase.create({
+        _id: COUNTER_ID,
+        caseNumber: "__EMERGENCY_COUNTER__",
+        sequence: lastNumber,
+        isCounter: true,
+      });
+    } catch (error) {
+      // Another request may have initialized the counter first.
+      if (error.code !== 11000) {
+        throw error;
+      }
+    }
+  }
+
+  // Atomically increment the counter.
+  counter = await EmergencyCase.findOneAndUpdate(
+    {
+      _id: COUNTER_ID,
+      isCounter: true,
+    },
+    {
+      $inc: { sequence: 1 },
+    },
+    {
+      new: true,
+    }
+  );
+
+  if (!counter) {
+    throw new Error("Unable to generate emergency case number.");
+  }
+
+  return `EMG-${String(counter.sequence).padStart(3, "0")}`;
 };
 
+// Register a new emergency case.
 const register = async (payload, actor, io) => {
   const {
     patientId,
@@ -47,7 +124,11 @@ const register = async (payload, actor, io) => {
     emergencyReason,
   } = payload;
 
-  if ((!patientId && !patientName?.trim()) || !departmentId || !emergencyReason?.trim()) {
+  if (
+    (!patientId && !patientName?.trim()) ||
+    !departmentId ||
+    !emergencyReason?.trim()
+  ) {
     throw httpError(
       400,
       "Patient name, department and emergency reason are required."
@@ -71,7 +152,10 @@ const register = async (payload, actor, io) => {
   } else {
     patient = await Patient.create({
       fullName: patientName.trim(),
-      age: Number(payload.age ?? payload.patientAge) > 0 ? Number(payload.age ?? payload.patientAge) : undefined,
+      age:
+        Number(payload.age ?? payload.patientAge) > 0
+          ? Number(payload.age ?? payload.patientAge)
+          : undefined,
       phone: payload.phone || payload.patientPhone || undefined,
       bloodGroup: payload.bloodGroup || undefined,
     });
@@ -90,37 +174,41 @@ const register = async (payload, actor, io) => {
     reportedBy: actor?.name || actor?.email || "Receptionist",
     status: "awaiting_assessment",
     clinicalPriority: "unassigned",
-  })
-  // Notify all doctors belonging to the selected department.
-if (io) {
-  const doctors = await Doctor.find({
-    departmentId: department._id,
-  }).select("_id");
-
-  const alertPayload = {
-    caseId: String(created._id),
-    caseNumber: created.caseNumber,
-    patientName: created.patientName,
-    clinicalPriority: "unassigned",
-    emergencyReason: created.emergencyReason,
-    message: "A new emergency case has been registered in your department.",
-    createdAt: created.createdAt,
-  };
-
-  doctors.forEach((doctor) => {
-    io.to(`doctor:${doctor._id}`).emit(
-      "emergency:registered",
-      alertPayload
-    );
   });
-}
 
-  return { ...created.toObject(), departmentName: department.name };
+  // Notify all doctors belonging to the selected department.
+  if (io) {
+    const doctors = await Doctor.find({
+      departmentId: department._id,
+    }).select("_id");
+
+    const alertPayload = {
+      caseId: String(created._id),
+      caseNumber: created.caseNumber,
+      patientName: created.patientName,
+      clinicalPriority: "unassigned",
+      emergencyReason: created.emergencyReason,
+      message: "A new emergency case has been registered in your department.",
+      createdAt: created.createdAt,
+    };
+
+    doctors.forEach((doctor) => {
+      io.to(`doctor:${doctor._id}`).emit(
+        "emergency:registered",
+        alertPayload
+      );
+    });
+  }
+
+  return {
+    ...created.toObject(),
+    departmentName: department.name,
+  };
 };
 
-
+// Assess an emergency case and generate its emergency token.
 const assess = async (id, payload, actor, io) => {
-  const emergency = await EmergencyCase.findById(id);
+  let emergency = await EmergencyCase.findById(id);
 
   if (!emergency) {
     throw httpError(404, "Emergency case not found.");
@@ -150,7 +238,10 @@ const assess = async (id, payload, actor, io) => {
       payload.doctorId &&
       String(payload.doctorId) !== String(doctor._id)
     ) {
-      throw httpError(403, "You can only assess cases using your own profile.");
+      throw httpError(
+        403,
+        "You can only assess cases using your own profile."
+      );
     }
   } else if (payload.doctorId) {
     doctor = await Doctor.findById(payload.doctorId);
@@ -166,13 +257,42 @@ const assess = async (id, payload, actor, io) => {
 
   const department = await Department.findById(emergency.departmentId);
 
+  // Atomically claim the case so only one doctor can assess it.
+  const claimedEmergency = await EmergencyCase.findOneAndUpdate(
+    {
+      _id: id,
+      status: "awaiting_assessment",
+      tokenId: "",
+    },
+    {
+      $set: {
+        status: "under_assessment",
+      },
+    },
+    {
+      new: true,
+    }
+  );
+
+  if (!claimedEmergency) {
+    throw httpError(
+      409,
+      "This emergency case has already been assessed or is being assessed."
+    );
+  }
+
+  emergency = claimedEmergency;
+
   emergency.clinicalPriority = clinicalPriority;
   emergency.clinicalNotes = clinicalNotes || "";
   emergency.assignedDoctorId = doctor._id;
   emergency.assignedDoctorName = doctor.name;
   emergency.assessedBy = actor?.email || String(actor?._id || "");
   emergency.assessedAt = new Date();
-  emergency.status = ["under_assessment", "under_treatment"].includes(nextStatus)
+
+  emergency.status = ["under_assessment", "under_treatment"].includes(
+    nextStatus
+  )
     ? nextStatus
     : "under_assessment";
 
@@ -248,7 +368,7 @@ const assess = async (id, payload, actor, io) => {
 
 const CLOSED = ["completed", "cancelled", "transferred"];
 
-
+// Update emergency case status.
 const update = async (id, payload, actor) => {
   const emergency = await EmergencyCase.findById(id);
 
@@ -276,7 +396,10 @@ const update = async (id, payload, actor) => {
   }
 
   if (CLOSED.includes(emergency.status)) {
-    throw httpError(409, `A ${emergency.status} case can no longer be changed.`);
+    throw httpError(
+      409,
+      `A ${emergency.status} case can no longer be changed.`
+    );
   }
 
   const allowedStatuses = [
@@ -326,13 +449,23 @@ const update = async (id, payload, actor) => {
   return emergency;
 };
 
+// Get emergency cases for the dashboard.
 const board = async (actor) => {
-  const filter = { status: { $nin: CLOSED } };
+  const filter = {
+    status: { $nin: CLOSED },
+    isCounter: { $ne: true },
+  };
 
   // Doctors only see emergencies of their own department.
   if (actor?.role === "doctor") {
-    const me = await Doctor.findOne({ user: actor._id }).select("departmentId");
-    if (!me) return { cases: [], total: 0, stats: {} };
+    const me = await Doctor.findOne({ user: actor._id }).select(
+      "departmentId"
+    );
+
+    if (!me) {
+      return { cases: [], total: 0, stats: {} };
+    }
+
     filter.departmentId = me.departmentId;
   }
 
@@ -350,10 +483,18 @@ const board = async (actor) => {
     total: cases.length,
     stats: {
       total: cases.length,
-      awaitingAssessment: count((c) => c.status === "awaiting_assessment"),
-      underAssessment: count((c) => c.status === "under_assessment"),
-      underTreatment: count((c) => c.status === "under_treatment"),
-      critical: count((c) => c.clinicalPriority === "critical"),
+      awaitingAssessment: count(
+        (c) => c.status === "awaiting_assessment"
+      ),
+      underAssessment: count(
+        (c) => c.status === "under_assessment"
+      ),
+      underTreatment: count(
+        (c) => c.status === "under_treatment"
+      ),
+      critical: count(
+        (c) => c.clinicalPriority === "critical"
+      ),
     },
   };
 };

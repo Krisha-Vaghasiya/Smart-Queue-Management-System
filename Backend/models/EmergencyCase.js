@@ -10,6 +10,17 @@ const emergencyCaseSchema = new mongoose.Schema(
       unique: true,
     },
 
+    // Numeric sequence used for generating unique emergency case numbers.
+    sequence: {
+      type: Number,
+      default: 0,
+    },
+
+    // Identifies the internal counter record.
+    isCounter: {
+      type: Boolean,
+      default: false,
+    },
     patientId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Patient",
@@ -18,6 +29,10 @@ const emergencyCaseSchema = new mongoose.Schema(
     patientUserId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
+       required: function () {
+        return !this.isCounter;
+      },
+      trim: true,
     },
 
     patientName: {
@@ -45,7 +60,9 @@ const emergencyCaseSchema = new mongoose.Schema(
     departmentId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Department",
-      required: true,
+      required: function () {
+        return !this.isCounter;
+      },
     },
 
     assignedDoctorId: {
@@ -60,7 +77,9 @@ const emergencyCaseSchema = new mongoose.Schema(
 
     emergencyReason: {
       type: String,
-      required: true,
+      required: function () {
+        return !this.isCounter;
+      },
     },
 
     reportedBy: {

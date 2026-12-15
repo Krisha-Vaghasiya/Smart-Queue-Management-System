@@ -1,23 +1,41 @@
+
 const Patient = require('../models/Patient');
 
 const FIELDS = ['fullName', 'email', 'age', 'bloodGroup', 'phone', 'address'];
-const pick = (body) => Object.fromEntries(FIELDS.filter((k) => body[k] !== undefined).map((k) => [k, body[k]]));
-const escapeRegex = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const isReceptionist = (user) => user.role === 'receptionist';
+
+const pick = (body) =>
+  Object.fromEntries(
+    FIELDS
+      .filter((key) => body[key] !== undefined)
+      .map((key) => [key, body[key]])
+  );
+
+const escapeRegex = (value) =>
+  String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // POST /api/patients
-
 exports.createPatient = async (req, res, next) => {
   try {
-    const payload = pick(req.body);
-    if (payload.bloodGroup === '') delete payload.bloodGroup;
-
-    if (req.user.role !== "admin") {
-      payload.userId = req.user._id;
-    } else if (req.body.userId) {
-      payload.userId = req.body.userId;
+    if (req.user.role === 'superadmin') {
+      return res.status(403).json({
+        message: 'Superadmin cannot create patient records',
+      });
     }
 
-    // Check duplicates only when a userId exists.
+    const payload = pick(req.body);
+
+    if (payload.bloodGroup === '') {
+      delete payload.bloodGroup;
+    }
+
+    // Link patient-created profiles to their own account.
+    // Receptionist-created records are not linked to the receptionist.
+    if (!isReceptionist(req.user)) {
+      payload.userId = req.user._id;
+    }
+
     if (payload.userId) {
       const existing = await Patient.findOne({
         userId: payload.userId,
@@ -25,7 +43,7 @@ exports.createPatient = async (req, res, next) => {
 
       if (existing) {
         return res.status(409).json({
-          message: "A patient profile already exists",
+          message: 'A patient profile already exists',
         });
       }
     }
@@ -38,15 +56,28 @@ exports.createPatient = async (req, res, next) => {
   }
 };
 
-
-// GET /api/patients — admin sees all, a patient sees only their own record
+// GET /api/patients
 exports.getPatients = async (req, res, next) => {
   try {
-    const query = req.user.role === 'admin' ? {} : { userId: req.user._id };
-    if (req.query.search) {
-      query.fullName = { $regex: escapeRegex(String(req.query.search)), $options: 'i' };
+    if (req.user.role === 'superadmin') {
+      return res.status(403).json({
+        message: 'Superadmin cannot view patient records',
+      });
     }
+
+    const query = isReceptionist(req.user)
+      ? {}
+      : { userId: req.user._id };
+
+    if (req.query.search) {
+      query.fullName = {
+        $regex: escapeRegex(String(req.query.search)),
+        $options: 'i',
+      };
+    }
+
     const patients = await Patient.find(query).sort({ fullName: 1 });
+
     return res.json(patients);
   } catch (error) {
     return next(error);
@@ -56,11 +87,29 @@ exports.getPatients = async (req, res, next) => {
 // GET /api/patients/:id
 exports.getPatient = async (req, res, next) => {
   try {
-    const patient = await Patient.findById(req.params.id);
-    if (!patient) return res.status(404).json({ message: 'Patient not found' });
-    if (req.user.role !== 'admin' && String(patient.userId) !== String(req.user._id)) {
-      return res.status(403).json({ message: 'Not allowed to view this record' });
+    if (req.user.role === 'superadmin') {
+      return res.status(403).json({
+        message: 'Superadmin cannot view patient records',
+      });
     }
+
+    const patient = await Patient.findById(req.params.id);
+
+    if (!patient) {
+      return res.status(404).json({
+        message: 'Patient not found',
+      });
+    }
+
+    if (
+      !isReceptionist(req.user) &&
+      String(patient.userId) !== String(req.user._id)
+    ) {
+      return res.status(403).json({
+        message: 'Not allowed to view this record',
+      });
+    }
+
     return res.json(patient);
   } catch (error) {
     return next(error);
@@ -70,28 +119,67 @@ exports.getPatient = async (req, res, next) => {
 // PUT /api/patients/:id
 exports.updatePatient = async (req, res, next) => {
   try {
-    const patient = await Patient.findById(req.params.id);
-    if (!patient) return res.status(404).json({ message: 'Patient not found' });
-    if (req.user.role !== 'admin' && String(patient.userId) !== String(req.user._id)) {
-      return res.status(403).json({ message: 'Not allowed to edit this record' });
+    if (req.user.role === 'superadmin') {
+      return res.status(403).json({
+        message: 'Superadmin cannot update patient records',
+      });
     }
+
+    const patient = await Patient.findById(req.params.id);
+
+    if (!patient) {
+      return res.status(404).json({
+        message: 'Patient not found',
+      });
+    }
+
+    if (
+      !isReceptionist(req.user) &&
+      String(patient.userId) !== String(req.user._id)
+    ) {
+      return res.status(403).json({
+        message: 'Not allowed to edit this record',
+      });
+    }
+
     const update = pick(req.body);
-    if (update.bloodGroup === '') delete update.bloodGroup;
+
+    if (update.bloodGroup === '') {
+      delete update.bloodGroup;
+    }
+
     Object.assign(patient, update);
+
     await patient.save();
+
     return res.json(patient);
   } catch (error) {
     return next(error);
   }
 };
 
-// DELETE /api/patients/:id — admin only
+// DELETE /api/patients/:id
 exports.deletePatient = async (req, res, next) => {
   try {
+    if (!isReceptionist(req.user)) {
+      return res.status(403).json({
+        message: 'Only receptionist can delete patient records',
+      });
+    }
+
     const patient = await Patient.findById(req.params.id);
-    if (!patient) return res.status(404).json({ message: 'Patient not found' });
+
+    if (!patient) {
+      return res.status(404).json({
+        message: 'Patient not found',
+      });
+    }
+
     await patient.deleteOne();
-    return res.json({ message: 'Patient removed' });
+
+    return res.json({
+      message: 'Patient removed',
+    });
   } catch (error) {
     return next(error);
   }

@@ -11,7 +11,12 @@ import {
   UserRound,
 } from "lucide-react";
 
-import { listPatients, updatePatient } from "../../services/patientService";
+import {
+  listPatients,
+  updatePatient,
+  deletePatient,
+} from "../../services/patientService";
+
 import { listTokens } from "../../services/tokenService";
 
 const formatDate = (date) => {
@@ -170,6 +175,40 @@ export default function PatientInformation() {
     }
   };
 
+  // Delete patient
+  const handleDelete = async () => {
+    if (!selected || busy) return;
+
+    const confirmed = window.confirm(
+      `Are you sure you want to delete ${selected.fullName}?`
+    );
+
+    if (!confirmed) return;
+
+    try {
+      setBusy(true);
+      setError("");
+      setNotice("");
+
+      await deletePatient(selected._id);
+
+      setSelectedId("");
+      setEditing(false);
+      setForm(null);
+
+      setNotice("Patient deleted successfully.");
+
+      await loadData();
+    } catch (err) {
+      setError(
+        err.response?.data?.message ||
+          "Failed to delete patient."
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
   // Open edit form
   const openEdit = () => {
     setError("");
@@ -321,13 +360,24 @@ export default function PatientInformation() {
                     </p>
                   </div>
 
-                  <button
-                    onClick={openEdit}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50"
-                  >
-                    <Pencil size={15} />
-                    Edit
-                  </button>
+                  {/* Edit and Delete Buttons */}
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={openEdit}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50"
+                    >
+                      <Pencil size={15} />
+                      Edit
+                    </button>
+
+                    <button
+                      onClick={handleDelete}
+                      disabled={busy}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 px-3 py-2 text-sm font-medium text-red-600 hover:bg-red-50 disabled:opacity-50"
+                    >
+                      Delete
+                    </button>
+                  </div>
                 </div>
 
                 {/* Patient Information */}
@@ -500,6 +550,7 @@ export default function PatientInformation() {
                         className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2.5 text-sm outline-none focus:border-blue-500"
                       >
                         <option value="">Not specified</option>
+
                         {[
                           "A+",
                           "A-",

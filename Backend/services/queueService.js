@@ -113,11 +113,12 @@ const recalculate = async (doctorId, appointmentDate, options = {}) => {
   // Find the doctor's active schedule for this appointment day.
   const dayOfWeek = new Date(appointmentDate).getUTCDay();
 
-  const schedule = await DoctorSchedule.findOne({
-    doctorId,
-    dayOfWeek,
-    isActive: true,
-  });
+ const schedule = await DoctorSchedule.findOne({
+  doctorId,
+  scheduleType: 'regular',
+  dayOfWeek,
+  isActive: true,
+});
 
   // Save queue positions, waiting times, and arrival deadlines.
   await Promise.all(

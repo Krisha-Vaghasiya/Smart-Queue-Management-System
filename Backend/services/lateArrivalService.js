@@ -4,7 +4,20 @@ const Doctor = require('../models/Doctor');
 const queueService = require('./queueService');
 const notificationService = require('./notificationService');
 const Patient = require('../models/Patient');
-const { GRACE_MINUTES, classifyArrival } = require('../utils/calculateLateArrival');
+const {
+  GRACE_MINUTES,
+  classifyArrival,
+} = require('../utils/calculateLateArrival');
+
+const HOSPITAL_TIMEZONE = 'Asia/Kolkata';
+
+const hospitalDate = (date) =>
+  new Intl.DateTimeFormat('en-CA', {
+    timeZone: HOSPITAL_TIMEZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(date);
 
 const scheduledStartOf = (token) => {
   if (!token.arrivalDeadline) {
@@ -43,6 +56,21 @@ const checkIn = async (token, arrivalAt, actor) => {
     throw error;
   }
 
+  // Allow check-in only on the appointment date.
+  const appointmentDate = hospitalDate(
+    new Date(token.appointmentDate)
+  );
+
+  const arrivalDate = hospitalDate(arrival);
+
+  if (arrivalDate !== appointmentDate) {
+    const error = new Error(
+      `Check-in is allowed only on the appointment date (${appointmentDate}).`
+    );
+    error.status = 409;
+    throw error;
+  }
+
   const result = classifyArrival(scheduledStartOf(token), arrival);
 
   // Capture the queue estimate before marking this patient as arrived.
@@ -77,7 +105,11 @@ const checkIn = async (token, arrivalAt, actor) => {
   }
 
   await token.save();
-  await queueService.recalculate(token.doctorId, token.appointmentDate);
+
+  await queueService.recalculate(
+    token.doctorId,
+    token.appointmentDate
+  );
 
   const patient = await Patient.findById(token.patientId).select('userId');
 
@@ -107,11 +139,19 @@ const rejoin = async (token, actor) => {
   token.rejoinedAt = new Date();
   token.arrivalAt = new Date();
   token.checkedInBy = actor?.name || token.checkedInBy;
+
   await token.save();
 
   const doctor = await Doctor.findById(token.doctorId);
-  const queue = await queueService.recalculate(token.doctorId, token.appointmentDate);
-  const mine = queue.find((entry) => String(entry.id) === String(token._id));
+
+  const queue = await queueService.recalculate(
+    token.doctorId,
+    token.appointmentDate
+  );
+
+  const mine = queue.find(
+    (entry) => String(entry.id) === String(token._id)
+  );
 
   if (mine) {
     token.queuePosition = mine.queuePosition;
@@ -135,4 +175,9 @@ const rejoin = async (token, actor) => {
   };
 };
 
-module.exports = { checkIn, rejoin, scheduledStartOf, GRACE_MINUTES };
+module.exports = {
+  checkIn,
+  rejoin,
+  scheduledStartOf,
+  GRACE_MINUTES,
+};

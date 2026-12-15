@@ -176,35 +176,34 @@ const doctorLeave = await DoctorSchedule.findOne({
   }
 
   // Enforce the doctor's regular working days.
-  const schedules = await DoctorSchedule.find({
-    doctorId: doctor._id,
-    scheduleType: 'regular',
-    isActive: true,
-  }).select('dayOfWeek');
+  // Find the doctor's active regular schedule for the selected day.
+const schedule = await DoctorSchedule.findOne({
+  doctorId: doctor._id,
+  scheduleType: 'regular',
+  dayOfWeek: when.getUTCDay(),
+  isActive: true,
+});
 
-  if (
-    schedules.length &&
-    !schedules.some((schedule) => schedule.dayOfWeek === when.getUTCDay())
-  ) {
-    throw httpError(
-      409,
-      `${doctor.name} does not consult on this day`
-    );
-  }
+// Do not allow booking without an active working schedule.
+if (!schedule) {
+  throw httpError(
+    409,
+    `${doctor.name} does not have an active schedule for this day`
+  );
+}
+  // Check whether the patient already has an active normal token.
+const duplicate = await Token.exists({
+  patientId,
+  status: { $in: ACTIVE_STATUSES },
+  priority: 'normal',
+});
 
-  // A patient cannot have multiple active tokens on the same day.
-  const duplicate = await Token.exists({
-    patientId,
-    appointmentDate: dayRange(appointmentDate),
-    status: { $in: ACTIVE_STATUSES },
-  });
-
-  if (duplicate) {
-    throw httpError(
-      409,
-      'This patient already has an active token'
-    );
-  }
+if (duplicate) {
+  throw httpError(
+    409,
+    'This patient already has an active token'
+  );
+}
 
   // Emergency tokens are created only after clinical assessment.
   const effectivePriority = 'normal';
@@ -221,7 +220,7 @@ const doctorLeave = await DoctorSchedule.findOne({
   for (let attempt = 0; attempt < 8 && !token; attempt += 1) {
     tokenId = await generateTokenId(
       department.name,
-      appointmentDate
+      asDay
     );
 
     try {
@@ -230,7 +229,7 @@ const doctorLeave = await DoctorSchedule.findOne({
         patientId,
         departmentId,
         doctorId,
-        appointmentDate,
+        appointmentDate: when,
         symptoms: symptoms || '',
         priority: effectivePriority,
         status: 'waiting',
@@ -246,9 +245,24 @@ const doctorLeave = await DoctorSchedule.findOne({
           : '',
       });
     } catch (error) {
-      if (error.code !== 11000 || attempt === 7) {
-        throw error;
-      }
+      // The database unique index catches simultaneous patient bookings.
+        if (
+          error.code === 11000 &&
+          (
+            error.keyPattern?.patientId ||
+            error.message?.includes('one_active_normal_token_per_patient')
+          )
+        ) {
+          throw httpError(
+            409,
+            'This patient already has an active token'
+          );
+        }
+
+        // Retry only when the generated token ID collides.
+        if (error.code !== 11000 || attempt === 7) {
+          throw error;
+        }
 
       await new Promise((resolve) =>
         setTimeout(resolve, 15 + Math.random() * 40)
@@ -265,9 +279,9 @@ const doctorLeave = await DoctorSchedule.findOne({
 
   // Immediately calculate queue position and estimated waiting time.
   const queue = await queueService.recalculate(
-    token.doctorId,
-    token.appointmentDate
-  );
+      token.doctorId,
+      when
+    );
 
   const mine = queue.find(
     (entry) => String(entry.id) === String(token._id)
@@ -280,7 +294,7 @@ const doctorLeave = await DoctorSchedule.findOne({
 await notificationService.notifySafe(patient.userId, {
   tokenId,
   title: 'Token booked successfully',
-  message: `${tokenId} with ${doctor.name} (${department.name}) on ${new Date(appointmentDate).toDateString()}. Queue position ${mine.queuePosition}, estimated wait ${mine.estimatedWaitingTime} min. Please report to reception on your appointment date for check-in. Your consultation can start only after the receptionist confirms your arrival.`,
+  message: `${tokenId} with ${doctor.name} (${department.name}) on ${asDay}. Queue position ${mine.queuePosition}, estimated wait ${mine.estimatedWaitingTime} min. Please report to reception on your appointment date for check-in. Your consultation can start only after the receptionist confirms your arrival.`,
   type: 'booking',
 });
 
